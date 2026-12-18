@@ -17,7 +17,12 @@ h2 { font-size: 1.65rem; letter-spacing: -.015em; margin-block: 1.9em .55em; }
 h1:has(+ .byline) { margin-bottom: .32em; }
 .byline { font-size: 1.18rem; line-height: 1.5; margin-bottom: 1.75rem; text-wrap: balance; }
 .byline span { white-space: nowrap; }
-.byline + h2 { margin-top: 0; }
+.byline + details { margin-block: -.55rem 1.65rem; }
+details + h2 { margin-top: 0; }
+summary { width: fit-content; list-style: none; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+summary:hover, summary:focus-visible { text-decoration: underline; text-underline-offset: .15em; }
+details p { margin-block: .55em 0; }
 h3 { font-size: 1.3rem; margin-block: 1.45em .5em; }
 h2 + h3 { margin-top: .9em; }
 p { margin-block: 0 1em; }

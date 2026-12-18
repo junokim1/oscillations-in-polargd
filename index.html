@@ -28,6 +28,11 @@
 
 <p class="byline"><span>Juno Kim</span>, <span>Donghyun Lee</span>, <span>Dennis Jacob</span>, <span>Shuo Yuan</span></p>
 
+<details id="impact-statement">
+<summary><strong>Impact Statement</strong></summary>
+<p>This project contributes to the theoretical understanding of implicit regularization and acceleration in deep learning optimization, particularly for Muon and polar gradient descent. We have made our findings publicly available through a <a href="https://junokim1.github.io/oscillations-in-polargd/">technical blog post</a>. We plan to further develop the theoretical analysis and extend the experimental validation before submitting a manuscript to arXiv.</p>
+</details>
+
 <h2 id="introduction">Introduction</h2>
 
 <p>For gradient descent (GD) on a quadratic, each eigendirection of the Hessian with eigenvalue <span class="formula">\mu&gt;0</span> contracts only when the learning rate (LR) <span class="formula">\eta</span> is in the stable regime, i.e., <span class="formula">\eta &lt; 2/\mu</span>. Nevertheless, Cohen et al. <a class="cite" href="#ref-6">[6, §3]</a> observe that the largest Hessian eigenvalue (the sharpness) of the loss landscape during training often rises toward <span class="formula">2/\eta</span> and subsequently fluctuates around this threshold, termed the <em>edge of stability</em> (EOS). In other words, a large LR can produce sustained oscillations during training while the loss continues to decrease over longer intervals. How does optimization continue to improve when the local quadratic approximation predicts instability? Since the Hessian changes along a nonlinear training trajectory, answering this question requires understanding how the oscillations themselves affect curvature.</p>
