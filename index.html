@@ -3,110 +3,593 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Can oscillations speed up polar gradient descent?</title>
   <meta name="author" content="Group 4, Scalable AI">
-  <meta name="description" content="What changes when we remove the effect of oscillations on the average update? Experiments with polarGD on a ResNet and a transformer.">
-  <style>
-    body { margin: 0; background: white; color: #202124; font: 1.175rem/1.58 Georgia, "Times New Roman", serif; }
-    main { max-width: 43rem; padding: 0 1.25rem; margin: clamp(2rem, 6vw, 4.5rem) auto 4rem; }
-    h1, h2 { line-height: 1.18; text-wrap: balance; color: #161718; }
-    h1 { font-size: clamp(2rem, 5vw, 2.6rem); letter-spacing: -.025em; margin: 0 0 .65em; }
-    h2 { font-size: 1.6rem; margin: 1.65em 0 .55em; letter-spacing: -.015em; }
-    p { margin: 0 0 .95em; }
-    a { color: #125890; text-decoration-thickness: 1px; text-underline-offset: .14em; }
-    a:hover { color: #0f3655; }
-    figure { margin: 1.55em 0; }
-    img { display: block; width: 100%; height: auto; }
-    .opening { max-width: 33rem; margin-inline: auto; }
-    .equation { font: 1.32rem/1.45 "Cambria Math", "Times New Roman", serif; text-align: center; margin: .95em auto; }
-    sub, sup { font-size: .72em; line-height: 0; }
-    .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1.15rem; }
-    .legend { display: flex; gap: .6em 1.2em; flex-wrap: wrap; justify-content: center; margin-bottom: 1rem; font: .94rem/1.35 system-ui, sans-serif; }
-    .legend span::before { content: ""; display: inline-block; width: 1.45rem; margin-right: .4rem; vertical-align: middle; border-top: 2px solid; }
-    .legend .center::before { border-top-style: dashed; }
-    .legend .full::before { border-color: #125fa6; }
-    .legend .ablated::before { border-color: #aa4015; }
-    @media (max-width: 43rem) {
-      body { font-size: 1.1rem; }
-      .pair { grid-template-columns: 1fr; gap: 1.8rem; max-width: 27rem; margin: auto; }
-      .legend { justify-content: flex-start; font-size: .9rem; }
-    }
-  </style>
+  <title>PolarGD oscillatory dynamics and acceleration from regularization</title>
+  <link rel="stylesheet" href="math/katex.min.css">
+  <link rel="stylesheet" href="article.css">
+  <script defer src="math/katex.min.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", () => {
+      const narrow = matchMedia("(max-width: 33rem)");
+      for (const el of document.querySelectorAll(".formula")) {
+        const tex = el.textContent;
+        const render = () => katex.render(narrow.matches && el.dataset.narrow || tex, el,
+          {displayMode: el.classList.contains("display"), throwOnError: false});
+        render();
+        if (el.dataset.narrow) narrow.addEventListener("change", render);
+      }
+    });
+  </script>
 </head>
 <body>
 <main>
 <article>
-  <h1>Can oscillations speed up polar gradient descent?</h1>
+<h1>PolarGD oscillatory dynamics and acceleration from regularization</h1>
 
-  <p>At the end of a ResNet training run, the last two sets of weights had losses of 0.017 and 0.013 on the same 1,000 images. We averaged the weights and evaluated the network again. The loss was 0.005.</p>
+<h2 id="introduction">Introduction</h2>
 
-  <figure class="opening">
-    <img src="midpoints.svg" width="555" height="244" alt="Over the last 25 updates, ResNet training loss alternates between high and low values. The loss at the midpoint of consecutive weights stays close to 0.005.">
-  </figure>
+<p>For gradient descent (GD) on a quadratic, each eigendirection of the Hessian with eigenvalue <span class="formula">\mu&gt;0</span> contracts only when the learning rate (LR) <span class="formula">\eta</span> is in the stable regime, i.e., <span class="formula">\eta &lt; 2/\mu</span>. Nevertheless, Cohen et al. <a class="cite" href="#ref-6">[6, §3]</a> observe that the largest Hessian eigenvalue (the sharpness) of the loss landscape during training often rises toward <span class="formula">2/\eta</span> and subsequently fluctuates around this threshold, termed the <em>edge of stability</em> (EOS). In other words, a large LR can produce sustained oscillations during training while the loss continues to decrease over longer intervals. How does optimization continue to improve when the local quadratic approximation predicts instability? Since the Hessian changes along a nonlinear training trajectory, answering this question requires understanding how the oscillations themselves affect curvature.</p>
 
-  <p>Averaging two consecutive iterates gave us a much better fit. But what did the back-and-forth motion do <em>during</em> training? Would the center of the oscillation have reached such a low loss without it?</p>
+<p>Damian et al. <a class="cite" href="#ref-7">[7, §4.1]</a> explain this feedback through <em>self-stabilization</em>. The growth of an unstable oscillation produces a force that reduces sharpness and can restore stability, through the cubic term in the Taylor expansion of the loss. Cohen et al. <a class="cite" href="#ref-1">[1, §3.2]</a> model its cumulative effect using <em>central flow</em>, which describes the trajectory of locally time-averaged weights and the oscillation covariance <span class="formula">\Sigma</span>. The covariance corresponds to the strength of fluctuations in different directions and determines the resulting curvature force. The central flow derives <span class="formula">\Sigma</span> by requiring oscillations to persist only in directions at EOS, and to satisfy this constraint as training progresses. The resulting dynamics can also be interpreted as gradient flow constrained by the sharpness bound <span class="formula">2/\eta</span>.</p>
 
-  <p>We studied this question for polar gradient descent (polarGD), a version of <a href="https://kellerjordan.github.io/posts/muon/">Muon</a> without momentum. In simulations of both a ResNet and a language model, the center learned faster when we included the effect of oscillations on its update.</p>
+<p>For adaptive methods, this force can also change subsequent step sizes. RMSprop divides each gradient coordinate by a running estimate of its magnitude. Oscillations affect these estimates and thereby couple the preconditioner to the Hessian. In Cohen et al. <a class="cite" href="#ref-1">[1]</a>, deleting the curvature force produces a trajectory with higher curvature, smaller effective steps, and therefore slower loss reduction. The optimizer may learn faster because its oscillations alter the geometry encountered later in training.</p>
 
-  <h2>How oscillations move the center</h2>
+<p>We study this mechanism for polar gradient descent (polarGD), the momentum-free idealization of Muon. Muon transforms each hidden-layer matrix update by approximate polar orthogonalization, typically computed using Newton–Schulz iterations <a class="cite" href="#ref-8">[8]</a>. For a full-rank gradient matrix, exact polar orthogonalization preserves its singular vectors and replaces its singular values by one. The resulting update can be interpreted as steepest descent with respect to the spectral norm. Islamov et al. <a class="cite" href="#ref-3">[3]</a> also extend EOS diagnostics to steepest descent updates using generalized sharpness, the largest Hessian quadratic form over a unit ball in the optimizer's norm.</p>
 
-  <p>For a matrix gradient with compact SVD <i>G</i> = <i>U</i>Σ<i>V</i><sup>⊤</sup>, exact polarGD takes a step of −η<i>UV</i><sup>⊤</sup>. Every nonzero singular value of the update equals the learning rate η. Even when the gradient gets very small, the step can carry the weights across a minimum, then back again on the next update.</p>
+<p>A crucial difficulty for polarGD is that a fixed Hessian can still admit several attracting oscillations. A description based only on the greatest attainable curvature therefore need not describe the actual oscillatory dynamics and regularization effect. We first analyze polarGD on positive semidefinite quadratics. Under mild regularity conditions, we prove convergence to a two-cycle for a class of updates containing smoothed polarGD. We characterize centered cycles through a scalar potential and show that its local maxima correspond to stable cycles. When the Hessian varies, differentiating the potential along a smooth cycle branch gives the resulting curvature force.</p>
 
-  <p>Write the two ends of an oscillation as <i>W</i> + δ and <i>W</i> − δ. Imagine keeping the displacement δ fixed and sliding the center <i>W</i> along a valley. Where the valley narrows in the direction of δ, both ends sit higher above the floor. To second order, the average loss at the ends exceeds the loss at the center by</p>
+<p>To study training away from cycle equilibrium, we evolve the oscillation amplitude together with the center. This follows the <em>rod flow</em> perspective of Regis and Chewi <a class="cite" href="#ref-2">[2]</a>, which treats the oscillation's size and direction as dynamical variables. For polarGD, we derive a modified rod flow which handles the nonlinearity of the polar map by expanding only the curvature correction. We conduct experiments comparing the actual optimizer, the full flow, and the flow without the curvature force on a fixed-batch ResNet and a small transformer trained on fresh text batches, with RMSprop as a reference.</p>
 
-  <p class="equation"><i>R</i><sub>curv</sub>(<i>W</i>, δ) = ½ ⟨δ, <i>H</i>(<i>W</i>)[δ]⟩,</p>
+<h2 id="polar-rod-flow">Polar rod flow</h2>
 
-  <p>where <i>H</i> is the loss Hessian. The terms linear in δ cancel when we average the two losses. Differentiating with respect to <i>W</i> while holding δ fixed gives a correction to the average gradient. Following its negative would move the center toward a wider part of the valley.</p>
+<h3>Two-cycle oscillation on quadratics</h3>
 
-  <p>For polarGD, the order of operations matters. We apply the polar map to each gradient <em>before</em> averaging the updates. Simply adding <i>R</i><sub>curv</sub> to the training loss would give a different update.</p>
+<p>Let <span class="formula">W\in\mathbb R^{d_1\times d_2}</span>, equipped with the Frobenius inner product <span class="formula">\langle A,B\rangle=\operatorname{tr}(A^\top B)</span>. Let <span class="formula">\mathcal H</span> be a self-adjoint positive semidefinite operator. Consider</p>
 
-  <p>To isolate the effect of this correction, we adapted <a href="https://arxiv.org/abs/2611.08358">rod flow</a>, a continuous-time model of how the center <i>W</i> and displacement δ evolve together. In the center equation, we keep the nonlinear polar updates at ∇<i>L</i>(<i>W</i>) ± <i>H</i>(<i>W</i>)[δ] and linearize only in the correction ∂<sub><i>W</i></sub><i>R</i><sub>curv</sub>. We call the resulting contribution to the center’s motion the <em>curvature force</em>.</p>
+<div class="display formula">\begin{aligned}
+&amp;L(W)=\frac12\langle W,\mathcal H[W]\rangle,\\
+&amp;W_{t+1}=W_t-\eta p(\mathcal H[W_t]),
+\quad p=\nabla\phi,
+\quad \eta&gt;0,
+\end{aligned}</div>
 
-  <h2>What happens if we remove that force?</h2>
+<p>where <span class="formula">\phi:\mathbb R^{d_1\times d_2}\to\mathbb R</span> is a scalar potential and its gradient <span class="formula">p</span> is a matrix-valued update map.</p>
 
-  <p>We ran polarGD for 15 steps, then started two simulations from the same center and displacement. One used the full equation. In the other, we deleted the curvature force from the center update for the polarGD weights. Both simulations kept the same equation for δ, so oscillations could still grow, shrink, or change direction. We compared both with the center estimated from actual training.</p>
+<p><strong>Theorem 1.</strong> Suppose <span class="formula">\phi\in C^2</span> is even, and its Hessian restricted to <span class="formula">\mathcal V=\operatorname{range}\mathcal H</span> is positive definite everywhere on <span class="formula">\mathcal V</span>. Suppose</p>
 
-  <p>We used five Newton–Schulz iterations to approximate the polar map. On ResNet20, we trained on a fixed batch of 1,000 CIFAR-10 images with polarGD on the convolutions and SGD on the remaining parameters, both at a constant learning rate of 0.01. On a 13.8M-parameter transformer, we drew 131K fresh tokens from FineWeb-Edu at every step. We used polarGD at 0.003 for the attention and feedforward matrices and RMSprop elsewhere.</p>
+<div class="display formula">F(Z)=\frac12\|Z\|_{\mathrm F}^2-\frac\eta2\phi(\mathcal H^{1/2}[Z])</div>
 
-  <figure>
-    <figcaption class="legend">
-      <span class="center">Estimated center</span>
-      <span class="full">Full flow</span>
-      <span class="ablated">Without curvature force</span>
-    </figcaption>
-    <div class="pair">
-      <img src="resnet.svg" width="512" height="351" alt="On a logarithmic loss scale, the full flow closely tracks the ResNet midpoint. Removing the curvature force raises training loss, particularly after step 800.">
-      <img src="language.svg" width="512" height="351" alt="Transformer validation loss ends at about 3.84 for the estimated center, 3.92 for the full flow and 4.62 without the curvature force.">
-    </div>
-  </figure>
+<p>is analytic and coercive on <span class="formula">\mathcal V</span>. Then there exist <span class="formula">\bar W\in\ker\mathcal H</span> and <span class="formula">\delta</span> such that</p>
 
-  <p>On ResNet, the full flow finished with about one-third less training loss than the flow without the force. The difference in test loss was small. On the transformer, removing the force raised validation loss from 3.92 to 4.62 nats per token. This gap measures the effect of the force within the simulation. Even the full flow, which followed the actual loss closely, differed from the estimated center in its next-token predictions.</p>
+<div class="display formula">\begin{aligned}
+&amp;W_{2t}\longrightarrow\bar W+\delta,
+\quad W_{2t+1}\longrightarrow\bar W-\delta,\\
+&amp;2\delta=\eta p(\mathcal H[\delta]),
+\quad \sum_{t=0}^\infty\|W_{t+2}-W_t\|_{\mathrm F}&lt;\infty.
+\end{aligned}</div>
 
-  <p>The curvature force also affected the geometry encountered later. By the end of the ResNet run, the largest Hessian eigenvalue was more than twice as high in the simulation without the force. We saw a similar increase in curvature after removing the corresponding term for RMSprop, as in <a href="https://arxiv.org/abs/2410.24206">Cohen et al.’s central flow experiments</a>.</p>
+<p>If <span class="formula">\mathcal H\succ0</span>, then <span class="formula">\bar W=0</span> and <span class="formula">\sum_t\|W_{t+1}+W_t\|_{\mathrm F}&lt;\infty</span>. Conversely, any pair satisfying <span class="formula">\mathcal H[\bar W]=0</span> and the cycle equation gives the trajectory <span class="formula">W_t=\bar W+(-1)^t\delta</span>.</p>
 
-  <p>Would we get the same benefit simply by taking smaller steps? We divided both the polarGD and auxiliary SGD learning rates by eight and trained ResNet for 9,600 steps instead of 1,200. This kept the product of learning rate and step count fixed. The small-step run reached an even lower midpoint training loss, with slightly higher test loss. So the force helped at a given learning rate, while eight times as many smaller updates improved the training fit further.</p>
+<p>Here coercivity means <span class="formula">F(Z)\to\infty</span> as <span class="formula">\|Z\|_{\mathrm F}\to\infty</span> within <span class="formula">\mathcal V</span>. Analyticity supplies a local gradient inequality that gives convergence of the descent sequence <a class="cite" href="#ref-4">[4, §3]</a>. The proof is in the <a href="#appendix">appendix</a>.</p>
 
-  <h2>Which directions matter?</h2>
+<p>For <span class="formula">m\times n</span> matrices with <span class="formula">m\le n</span>, smoothed polarGD corresponds to the update and potential</p>
 
-  <p>The formula for <i>R</i><sub>curv</sub> depends on the direction of δ. Even for a fixed quadratic loss, we found that polarGD can settle into different oscillations from different initializations. For a smoothed polar update on positive semidefinite quadratics, we proved that the even and odd iterates each converge. In one example with a 4 × 4 weight matrix, exact polarGD reached five distinct values of <i>R</i><sub>curv</sub> for the same Hessian.</p>
+<div class="display formula">\begin{aligned}
+\phi_\lambda(G)&amp;=\operatorname{tr}(GG^\top+\lambda^2I_m)^{1/2}-m\lambda,\\
+p_\lambda(G)&amp;=(GG^\top+\lambda^2I_m)^{-1/2}G,
+\quad\lambda&gt;0.
+\end{aligned}</div>
 
-  <p>How large can that cost get? In a symmetric two-cycle, a step takes us from one end to the other. Since the exact polar step has spectral norm η, the displacement from the center has spectral norm η/2. Maximizing <i>R</i><sub>curv</sub> over displacements of spectral norm at most η/2 in each layer gives a worst-case cost. A particular run can settle well below it.</p>
+<p>This potential is analytic and strictly convex with positive definite Hessian, and grows at most linearly. At <span class="formula">\lambda=0</span>, <span class="formula">\phi_0(G)=\|G\|_*</span>, the sum of singular values. If <span class="formula">G=U\operatorname{diag}(\sigma_i)V^\top</span>, its polar update is <span class="formula">p_0(G)=U\operatorname{diag}(\mathbf1_{\{\sigma_i&gt;0\}})V^\top</span>. The smoothness and strict Hessian assumptions then fail. The theorem does not cover this limit. In particular, exact polarGD can have families of cycles with nonzero centers even when <span class="formula">\mathcal H\succ0</span>.</p>
 
-  <p>Consider a deep linear network fitted to a target matrix under squared loss. Doubling one layer and halving the next leaves the predictor unchanged, but changes its sensitivity to perturbations. Which factorization minimizes the worst-case cost? For square, invertible factors, we proved that the minimum occurs exactly when every adjacent pair satisfies</p>
+<h3>Rod flow and regularizer</h3>
 
-  <p class="equation"><i>W</i><sub><i>j</i></sub><i>W</i><sub><i>j</i></sub><sup>⊤</sup> = <i>W</i><sub><i>j</i>+1</sub><sup>⊤</sup><i>W</i><sub><i>j</i>+1</sub>.</p>
+<p>Write <span class="formula">W</span> for the center and <span class="formula">\delta</span> for the half-displacement between two phases, so their locations are <span class="formula">W\pm\delta</span>. Exchanging the phases changes <span class="formula">\delta</span> to <span class="formula">-\delta</span> without changing the center or regularizer.</p>
 
-  <p>This is called Gram balance. For rectangular layers, the guarantee applies to the subspaces that carry the target signal. We measured the full Gram matrices in linear networks trained on whitened CIFAR-10. Their discrepancy fell at all four learning rates with two layers, and only at the two higher rates with eight layers. None of the runs reached exact balance.</p>
+<p>Put <span class="formula">H(W)=\nabla^2L(W)</span>. The updates yield</p>
 
-  <h2>Different learning rates for different Muon blocks</h2>
+<div class="display formula" data-narrow="\begin{aligned}
+W^+-W&amp;=-\frac\eta2\bigl[p(\nabla L(W+\delta))\\
+&amp;\qquad{}+p(\nabla L(W-\delta))\bigr],\\
+\delta^++\delta&amp;=\frac\eta2\bigl[p(\nabla L(W+\delta))\\
+&amp;\qquad{}-p(\nabla L(W-\delta))\bigr].
+\end{aligned}">\begin{aligned}
+W^+-W&amp;=-\frac\eta2\bigl[p(\nabla L(W+\delta))+p(\nabla L(W-\delta))\bigr],\\
+\delta^++\delta&amp;=\frac\eta2\bigl[p(\nabla L(W+\delta))-p(\nabla L(W-\delta))\bigr].
+\end{aligned}</div>
 
-  <p>In a separate experiment, we put momentum back and trained a 124M-parameter GPT on OpenWebText for 5,000 steps. Motivated by <a href="https://arxiv.org/abs/2502.19002">Wang et al.’s work on curvature differences across transformer blocks</a>, we tuned peak learning rates for three groups of matrices. The best Muon setting used 0.02 for query, key and feedforward matrices, and 0.01 for value and output matrices.</p>
+<p>Assume that the center and the amplitude after removing the alternating sign vary slowly over an optimizer step. The quadratic oscillation term and its derivative, with <span class="formula">\delta</span> held fixed, are</p>
 
-  <p>For each optimizer, we first tried several learning rates shared across blocks. We used the best run’s final validation loss as the target. Interpolating between evaluations, we estimated that blockwise Muon reached its target in about 4,560 steps and blockwise AdamW in 4,860. That gives speedups of <strong>1.10× for Muon</strong> and <strong>1.03× for AdamW</strong>.</p>
+<div class="display formula">\begin{aligned}
+R_{\mathrm{curv}}(W,\delta)&amp;=\frac12\langle\delta,H(W)[\delta]\rangle,\\
+\partial_W R_{\mathrm{curv}}&amp;=\frac12\nabla^3L(W)[\delta,\delta].
+\end{aligned}</div>
 
-  <p>We tuned Muon’s ratios on this model and used Wang et al.’s published ratios for AdamW. The AdamW gain was much smaller than the nearly twofold speedup they reported with longer schedules. The best ratios may depend on the model and training data.</p>
+<p>The vector on the right is defined by <span class="formula">\langle U,\nabla^3L(W)[\delta,\delta]\rangle=\nabla^3L(W)[U,\delta,\delta]</span>. Taylor expansion gives</p>
 
-  <p>For the ResNet in the first plot, averaging two checkpoints was enough to recover a lower loss. The more interesting result is what happened before we averaged them. At the same learning rate, the simulated center reached a flatter region and fit the training data faster when we kept the curvature force.</p>
+<div class="display formula" data-narrow="\begin{aligned}
+\nabla L(W\pm\delta)
+&amp;=\nabla L(W)\pm H(W)[\delta]\\
+&amp;\quad{}+\partial_W R_{\mathrm{curv}}+O(\|\delta\|^3).
+\end{aligned}">\nabla L(W\pm\delta)
+=\nabla L(W)\pm H(W)[\delta]+\partial_W R_{\mathrm{curv}}+O(\|\delta\|^3).</div>
+
+<p>When the even part <span class="formula">\nabla L(W)+\partial_WR_{\mathrm{curv}}</span> is small enough to linearize <span class="formula">p</span> around <span class="formula">\pm H(W)[\delta]</span>, oddness of <span class="formula">p</span> yields the coupled approximation</p>
+
+<div class="display formula">\begin{aligned}
+\dot W&amp;=-\eta Dp(H(W)[\delta])\bigl[\nabla L(W)+\partial_WR_{\mathrm{curv}}\bigr],\\
+\dot\delta&amp;=-2\delta+\eta p(H(W)[\delta]).
+\end{aligned}</div>
+
+<p>The second term in the center equation is the curvature force. Here, <span class="formula">Dp</span> is the Jacobian of the update map with respect to its gradient input.</p>
+
+<p>This is highly inaccurate in practice due to the linearization of the polar map. We instead expand only in <span class="formula">\partial_WR_{\mathrm{curv}}</span>. Let <span class="formula">A_\pm=\nabla L(W)\pm H(W)[\delta]</span>. The resulting <em>modified polar flow</em> is</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+\dot W={}&amp;-\frac\eta2\bigl[p(A_+)+p(A_-)\bigr]\\
+&amp;\quad{}-\frac\eta2\bigl[Dp(A_+)+Dp(A_-)\bigr]
+\partial_WR_{\mathrm{curv}},\\
+\dot\delta={}&amp;-2\delta+\frac\eta2\bigl[
+p(\nabla L(W+\delta))\\
+&amp;\qquad{}-p(\nabla L(W-\delta))\bigr].
+\end{aligned}">\begin{aligned}
+\dot W={}&amp;-\frac\eta2\bigl[p(A_+)+p(A_-)\bigr]\\
+&amp;\quad{}-\frac\eta2\bigl[Dp(A_+)+Dp(A_-)\bigr]
+\partial_WR_{\mathrm{curv}},\\
+\dot\delta={}&amp;-2\delta+\frac\eta2\bigl[
+p(\nabla L(W+\delta))-p(\nabla L(W-\delta))\bigr].
+\end{aligned}</div>
+
+<p>We can ablate the regularization by deleting the second term in <span class="formula">\dot W</span>. We integrate <span class="formula">W</span> and <span class="formula">\delta</span> separately for each flow.</p>
+
+<p><strong>Deriving the regularizer.</strong> The cycle selection potential in the quadratic analysis is</p>
+
+<div class="display formula">R_\lambda(H,Z)=\frac\eta2\phi_\lambda(H[Z])-\frac12\langle Z,H[Z]\rangle.</div>
+
+<p>For <span class="formula">H\succ0</span>,</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+\nabla_ZR_\lambda
+&amp;=H\!\left[\frac\eta2p_\lambda(H[Z])-Z\right],\\
+Z^+&amp;=-Z+\eta p_\lambda(H[Z])
+\\
+&amp;=Z+2H^{-1}[\nabla_ZR_\lambda].
+\end{aligned}">\begin{aligned}
+\nabla_ZR_\lambda
+&amp;=H\!\left[\frac\eta2p_\lambda(H[Z])-Z\right],\\
+Z^+&amp;=-Z+\eta p_\lambda(H[Z])
+=Z+2H^{-1}[\nabla_ZR_\lambda].
+\end{aligned}</div>
+
+<p>Here <span class="formula">Z_t=(-1)^tW_t</span> removes the alternating sign of the iterates. Consequently stationary points of <span class="formula">R_\lambda</span> are centered cycles. For positive smoothing, a nondegenerate local maximum gives an attracting cycle. If <span class="formula">B=H^{1/2}Dp_\lambda(H[\delta])H^{1/2}</span>, then <span class="formula">B\succ0</span>, while negative definiteness of the potential Hessian gives <span class="formula">\eta B\prec2I</span>. The linearized iteration is similar to <span class="formula">-I+\eta B</span>, whose eigenvalues lie in <span class="formula">(-1,1)</span>. Conversely, linear attraction implies a negative definite potential Hessian.</p>
+
+<p>For <span class="formula">H\succ0</span>, nuclear/spectral norm duality and completion of the square give</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;R_{\max}(H)
+:=\max_Z R_0(H,Z)\\
+&amp;=\max_{Z,\,\|Q\|_{\mathrm{op}}\le1}
+\left\{\frac\eta2\langle Q,H[Z]\rangle-\frac12\langle Z,H[Z]\rangle\right\}\\
+&amp;=\frac{\eta^2}{8}\max_{\|Q\|_{\mathrm{op}}\le1}\langle Q,H[Q]\rangle\\
+&amp;=\frac{\eta^2}{8}S_{\mathrm{op}}(H).
+\end{aligned}">\begin{aligned}
+R_{\max}(H)
+&amp;:=\max_Z R_0(H,Z)\\
+&amp;=\max_{Z,\,\|Q\|_{\mathrm{op}}\le1}
+\left\{\frac\eta2\langle Q,H[Z]\rangle-\frac12\langle Z,H[Z]\rangle\right\}\\
+&amp;=\frac{\eta^2}{8}\max_{\|Q\|_{\mathrm{op}}\le1}\langle Q,H[Q]\rangle
+=\frac{\eta^2}{8}S_{\mathrm{op}}(H).
+\end{aligned}</div>
+
+<p>The maximum <span class="formula">S_{\mathrm{op}}</span> is generalized sharpness in the spectral norm <a class="cite" href="#ref-3">[3, §2.1]</a>. For several polar blocks with a common learning rate, the constraint becomes <span class="formula">\max_b\|Q_b\|_{\mathrm{op}}\le1</span> and the nuclear norm is summed over blocks. However, a stable cycle does not necessarily achieve this maximum.</p>
+
+<p>To relate this potential to the curvature force, suppose <span class="formula">\delta(W)</span> is a differentiable family of cycles satisfying <span class="formula">2\delta=\eta p_\lambda(H(W)[\delta])</span>. Its potential is stationary in <span class="formula">\delta</span>. Differentiating along any center direction <span class="formula">U</span> therefore gives</p>
+
+<div class="display formula">\begin{aligned}
+&amp;D_WR_\lambda(H(W),\delta(W))[U]\\
+&amp;=\left\langle\frac\eta2p_\lambda(H[\delta])-\frac12\delta,
+(D_WH[U])[\delta]\right\rangle\\
+&amp;=\frac12\nabla^3L(W)[U,\delta,\delta].
+\end{aligned}</div>
+
+<p>The derivative through the cycle amplitude vanishes by stationarity, so this identity holds for a locally selected cycle. At an exact-polar cycle,</p>
+
+<div class="display formula">R_0(H,\delta)=\frac12\langle\delta,H[\delta]\rangle
+=\frac\eta4\|H[\delta]\|_*.</div>
+
+<p>For positive smoothing, writing <span class="formula">\rho_i=(\sigma_i(H[\delta])^2+\lambda^2)^{1/2}</span> instead gives</p>
+
+<div class="display formula">R_\lambda(H,\delta)=\frac\eta4\sum_i
+\left(\rho_i+\frac{\lambda^2}{\rho_i}-2\lambda\right).</div>
+
+<p>During a flow with a dynamically evolving <span class="formula">\delta</span>, the cycle equation need not hold. We therefore measure <span class="formula">R_{\mathrm{curv}}=\langle\delta,H\delta\rangle/2</span> and differentiate it holding <span class="formula">\delta</span> fixed. Its value agrees with <span class="formula">R_0</span> at exact-polar equilibrium, and its center derivative agrees with the derivative along the family of cycles above.</p>
+
+<p>Different selected cycles can give different directions of center motion. Let <span class="formula">R_b(W)</span> be the regularizer of the selected cycle and <span class="formula">P=\eta Dp(H\delta)</span>. The curvature force changes <span class="formula">R_{\max}</span> at rate <span class="formula">-\langle\nabla R_{\max},P\nabla R_b\rangle</span>, which can have either sign. On a fixed quadratic, <span class="formula">H</span> is constant and both regularizer gradients with respect to the center vanish.</p>
+
+<p><strong>Quadratic experiments.</strong> We first test whether dense positive definite Hessians can admit attracting cycles with different regularizer values. We use matrices of size <span class="formula">2\times3</span>, <span class="formula">3\times4</span>, and <span class="formula">4\times4</span>, with random Hessian eigenvectors and a fixed spectrum. These examples were selected to exhibit multiple attracting cycles. From random initializations, exact polarGD reaches cycles with different <span class="formula">R_0</span> values. Multiple attracting cycles also occur with positive smoothing.</p>
+
+<p>We then test structured Hessians obtained from fitted three-layer linear networks of widths two, three, and four. For fixed factors <span class="formula">W_1,W_2,W_3</span>, the quadratic loss and Hessian are</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;J[X]=W_3W_2X_1+W_3X_2W_1+X_3W_2W_1,\\
+&amp;L_{\mathrm{quad}}(X)=\frac12\|J[X]\|_{\mathrm F}^2,
+\quad H=J^*J.
+\end{aligned}">\begin{aligned}
+J[X]&amp;=W_3W_2X_1+W_3X_2W_1+X_3W_2W_1,\\
+L_{\mathrm{quad}}(X)&amp;=\frac12\|J[X]\|_{\mathrm F}^2,
+\quad H=J^*J.
+\end{aligned}</div>
+
+<p>We sample random factors and run smoothed polarGD from multiple Gaussian perturbations. All trajectories converged to two-cycles within 30,000 iterations. The Hessian here is positive semidefinite, and stability is only measured on the output space.</p>
+
+<p>Let <span class="formula">\widehat R_\lambda</span> be the largest cycle value found for each Hessian. For the structured examples, we plot <span class="formula">R_\lambda/\widehat R_\lambda</span> so that different Hessians can be compared. This reference is a numerical lower bound on the global maximum.</p>
+
+<figure id="fig-1" class="medium">
+<a href="figures/quadratic_cycle_summary.png"><img src="figures/quadratic_cycle_summary.png" width="2060" height="760" alt="Quadratic cycle values and selection frequencies"></a>
+<figcaption><strong>Figure 1.</strong> Cycle regularizer values for dense quadratics (left, exact polar) and structured quadratics (right, smoothing <span class="formula">\lambda=0.05</span>). Each point denotes a distinct cycle value. Structured values are normalized by the best value found for the same Hessian. Percentages denote the fraction of runs reaching that value.</figcaption>
+</figure>
+
+<p>The dense examples have substantially different cycle values. For the structured examples, the values are all within about 2% of the best found for the same Hessian, although fewer runs reach that value at larger widths.</p>
+
+<p>We also test the predicted center motion for suboptimal cycles while keeping the product of the factors fixed to first order. Every tested direction decreases the largest regularizer values found in our searches, for both smoothed and exact polar.</p>
+
+<h3>Balancing in matrix factorization</h3>
+
+<p>Different factorizations can represent the same predictor while having different curvature. Consider a linear network with <span class="formula">k\ge2</span> layers, weights <span class="formula">W_j\in\mathbb R^{d_j\times d_{j-1}}</span>, and target matrix <span class="formula">M\in\mathbb R^{d_k\times d_0}</span>.</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;F(W)=W_k\cdots W_1,
+\\
+&amp;L(W)=\frac12\|F(W)-M\|_{\mathrm F}^2.
+\end{aligned}">F(W)=W_k\cdots W_1,
+\quad L(W)=\frac12\|F(W)-M\|_{\mathrm F}^2.</div>
+
+<p>Write <span class="formula">\sigma_1(A)\ge\sigma_2(A)\ge\cdots</span> for the singular values of a matrix <span class="formula">A</span>. We call the weights <strong>Gram balanced</strong> when <span class="formula">W_jW_j^\top=W_{j+1}^\top W_{j+1}</span> for every <span class="formula">j=1,\ldots,k-1</span>. At a fitted product <span class="formula">F(W)=M</span>, differentiating gives</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;\langle\Delta,H(W)[\Delta]\rangle\\
+&amp;=\left\|\sum_{j=1}^k
+W_k\cdots W_{j+1}\Delta_jW_{j-1}\cdots W_1\right\|_{\mathrm F}^2.
+\end{aligned}">\langle\Delta,H(W)[\Delta]\rangle
+=\left\|\sum_{j=1}^k
+W_k\cdots W_{j+1}\Delta_jW_{j-1}\cdots W_1\right\|_{\mathrm F}^2.</div>
+
+<p>Substituting this identity into the preceding expression for <span class="formula">R_{\max}</span> gives</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;R_{\max}(W)=\frac{\eta^2}{8}
+\max_{\|\Delta_j\|_{\mathrm{op}}\le1\ \text{for all }j}
+\\
+&amp;\quad\left\|\sum_{j=1}^k
+W_k\cdots W_{j+1}\Delta_jW_{j-1}\cdots W_1\right\|_{\mathrm F}^2.
+\end{aligned}">R_{\max}(W)=\frac{\eta^2}{8}
+\max_{\|\Delta_j\|_{\mathrm{op}}\le1\ \text{for all }j}
+\left\|\sum_{j=1}^k
+W_k\cdots W_{j+1}\Delta_jW_{j-1}\cdots W_1\right\|_{\mathrm F}^2.</div>
+
+<p><strong>Theorem 2.</strong> Suppose every factor is <span class="formula">d\times d</span> and <span class="formula">M</span> is invertible. For any depth <span class="formula">k\ge2</span>,</p>
+
+<div class="display formula">\min_{W_k\cdots W_1=M}R_{\max}(W)
+=\frac{\eta^2k^2}{8}\sum_{i=1}^d\sigma_i(M)^{2-2/k}.</div>
+
+<p>A factorization attains this minimum if and only if <span class="formula">W_jW_j^\top=W_{j+1}^\top W_{j+1}</span> at every adjacent pair of layers. Repeated singular values of <span class="formula">M</span> are allowed. The proof is in the <a href="#appendix">appendix</a>.</p>
+
+<p>At balance, the factors thus admit a common singular value matrix <span class="formula">W_j=Q_jDQ_{j-1}^\top</span>, where the <span class="formula">Q_j</span> are orthogonal and <span class="formula">D=\operatorname{diag}(\sigma_i(M)^{1/k})</span>. Each factor therefore has condition number <span class="formula">\kappa(W_j)=\kappa(M)^{1/k}</span>. Approximate Gram balance also appears in convergence guarantees for ordinary GD on deep linear networks, together with a suitable initial loss and learning rate <a class="cite" href="#ref-5">[5, Theorem 1]</a>.</p>
+
+<p>For two square factors, aligning the singular vectors of the two perturbation terms <span class="formula">W_2\Delta_1</span> and <span class="formula">\Delta_2W_1</span> gives <span class="formula">R_{\max}=\frac{\eta^2}{8}\sum_i(\sigma_i(W_1)+\sigma_i(W_2))^2</span>. Its dependence on all singular values persists in Theorem 2. For comparison, <strong>layerwise normalized GD</strong>, which divides each layer gradient by its Frobenius norm, replaces the constraint on <span class="formula">\Delta_j</span> by <span class="formula">\|\Delta_j\|_{\mathrm F}\le1</span>. Under the same assumptions,</p>
+
+<div class="display formula">\min_{F(W)=M}R_{\max}^{\mathrm{NGD}}(W)
+=\frac{\eta^2k^2}{8}\sigma_1(M)^{2-2/k}.</div>
+
+<p>When <span class="formula">d\ge2</span> and the largest target singular value is strictly larger than the others, this minimum permits imbalance in the lower singular modes. The polar minimum requires full Gram balance.</p>
+
+<p><strong>Whitened regression.</strong> Let <span class="formula">X\in\mathbb R^{d_0\times N}</span> contain centered training inputs as columns, let <span class="formula">Y\in\mathbb R^{d_k\times N}</span> contain their targets, and suppose <span class="formula">\Sigma=XX^\top/N\succ0</span>. Define <span class="formula">\widetilde X=\Sigma^{-1/2}X</span>, so <span class="formula">\widetilde X\widetilde X^\top/N=I</span>. With <span class="formula">M=Y\widetilde X^\top/N</span>, expanding the square gives</p>
+
+<div class="display formula">\frac1{2N}\|F(W)\widetilde X-Y\|_{\mathrm F}^2
+=\frac12\|F(W)-M\|_{\mathrm F}^2+c.</div>
+
+<p>Thus training on whitened inputs has the matrix-factorization objective above, up to a constant <a class="cite" href="#ref-5">[5, §2 and Appendix A]</a>. On CIFAR-10 the input, hidden and output dimensions are 3,072, 200 and 10. The rows of <span class="formula">M</span> sum to zero because the inputs are centered and labels are one-hot. The target has numerical rank nine, outside the assumptions of Theorem 2.</p>
+
+<p><strong>Rectangular networks.</strong> If <span class="formula">M</span> has rank <span class="formula">r</span> and every hidden width is at least <span class="formula">r</span>, the minimum in Theorem 2 holds with the sum over the <span class="formula">r</span> nonzero singular values. At a minimizer, the layers restricted to the successive images of the row space of <span class="formula">M</span> are Gram balanced. We prove this in the appendix and give a minimizer with unequal full Gram matrices. On CIFAR-10 we ask empirically whether balance extends to the full matrices during training.</p>
+
+<p><strong>Experiment.</strong> We train two-layer and eight-layer linear networks with hidden width 200 on whitened CIFAR-10, using the full training set and squared loss. We use exact polarGD at constant learning rates <span class="formula">0.1,0.2,0.4,0.8</span> for 10,000 updates, with five initializations per setting. The official test set is used for validation.</p>
+
+<p>We measure both full Gram discrepancy and singular-value discrepancy. Let <span class="formula">s_j</span> be the ordered singular values of <span class="formula">W_j</span>, padded with zeros if necessary. At interface <span class="formula">j</span>, define</p>
+
+<div class="display formula">\begin{aligned}
+d_{\mathrm{Gram},j}^2
+&amp;=\frac{\|W_jW_j^\top-W_{j+1}^\top W_{j+1}\|_{\mathrm F}^2}
+{\|W_jW_j^\top\|_{\mathrm F}^2+\|W_{j+1}^\top W_{j+1}\|_{\mathrm F}^2},\\
+d_{\sigma,j}^2
+&amp;=\frac{\|s_j-s_{j+1}\|_2^2}{\|s_j\|_2^2+\|s_{j+1}\|_2^2}.
+\end{aligned}</div>
+
+<p>We plot the root mean square across all <span class="formula">k-1</span> interfaces,</p>
+
+<div class="display formula">\begin{aligned}
+B_W&amp;=\left(\frac1{k-1}\sum_{j=1}^{k-1}d_{\mathrm{Gram},j}^2\right)^{1/2},\\
+D_\sigma(W)&amp;=\left(\frac1{k-1}\sum_{j=1}^{k-1}d_{\sigma,j}^2\right)^{1/2}.
+\end{aligned}</div>
+
+<figure id="fig-2">
+<a href="figures/cifar_whitened_exact_polar.png"><img src="figures/cifar_whitened_exact_polar.png" width="3224" height="1395" alt="Exact polarGD on whitened CIFAR-10"></a>
+<figcaption><strong>Figure 2.</strong> Exact polarGD on whitened CIFAR-10 with two layers (left) and eight layers (right). We plot mean losses (top) and discrepancies (bottom) over five initializations. Shading denotes the range across initializations. Darker colors indicate larger learning rates. Loss axes are logarithmic.</figcaption>
+</figure>
+
+<p>For two layers, the mean Gram discrepancy <span class="formula">B_W</span> decreases at all four learning rates. For eight layers, it decreases only at the two larger rates. The same pattern holds when we restrict the measurement to adjacent square hidden matrices. No run reaches full Gram balance.</p>
+
+<h2 id="acceleration-from-regularization">Acceleration from regularization</h2>
+
+<p>We test whether retaining the curvature force improves training compared with deleting it from the same flow. The experiment follows the ablation in Cohen et al. <a class="cite" href="#ref-1">[1, §5.3.2, Fig. 22]</a>, on both full-batch image model training and larger-scale language model training. All experiments in this section use zero first-moment momentum.</p>
+
+<h3>Experimental setup</h3>
+
+<p><strong>Flows and ablation.</strong> For polarGD we use the modified rod flow derived above, with five quintic Newton–Schulz iterations (5NS) in both the actual updates and the flow. The curvature term is removed only from the center equation for polar parameters.</p>
+
+<p>For RMSprop, let <span class="formula">v</span> be the coordinatewise second moment, <span class="formula">\beta_2</span> its decay coefficient, <span class="formula">\epsilon</span> the denominator offset, and <span class="formula">\tau</span> the time used for bias correction. The diagonal matrix of update multipliers is</p>
+
+<div class="display formula">B=\eta\,\operatorname{diag}\left(\sqrt{v/(1-\beta_2^\tau)}+\epsilon\right)^{-1}.</div>
+
+<p>All operations on vectors are coordinatewise. The language model RMSprop flow is</p>
+
+<div class="display formula">\begin{aligned}
+\dot W&amp;=-B\nabla L(W)-B\partial_WR_{\mathrm{curv}},\\
+\dot\delta&amp;=-2\delta+BH(W)[\delta],\\
+\dot v&amp;=\frac{1-\beta_2}{\beta_2}
+\left[(\nabla L(W))^{\odot2}+(H(W)[\delta])^{\odot2}-v\right],\\
+\dot\tau&amp;=\frac1{\beta_2}.
+\end{aligned}</div>
+
+<p>We ablate <span class="formula">-B\partial_WR_{\mathrm{curv}}</span> from the center equation and retain the amplitude and second-moment equations. On ResNet, we also compare a rod flow using gradients at <span class="formula">W\pm\delta</span> in the amplitude and second-moment equations with the covariance-based central flow of <a class="cite" href="#ref-1">[1]</a>. For central flow, <span class="formula">R_{\mathrm{curv}}=\operatorname{tr}(H\Sigma)/2</span>, where <span class="formula">\Sigma</span> is the oscillation covariance. Its ablation also removes the curvature force's feedback in the covariance solver, as in Figure 22 of <a class="cite" href="#ref-1">[1]</a>.</p>
+
+<p><strong>Models and data.</strong> The ResNet experiment uses a small ResNet20 with about 0.3M parameters on a fixed batch of 1,000 images from four CIFAR-10 classes, with squared loss. PolarGD updates the convolutional matrices, which contain over 99% of the parameters. The remaining parameters use SGD.</p>
+
+<p>The language-model experiment uses a 13.8M-parameter transformer trained on FineWeb-Edu with next-token cross-entropy. Each optimizer step uses 131K fresh tokens. PolarGD updates the hidden attention and feedforward matrices, about 77% of the model. The remaining parameters use actual RMSprop updates at a fixed learning rate. We hold each batch fixed during the flow substeps and replace it at the next optimizer step. Initialization, batch sequence, and evaluation data are shared across comparisons.</p>
+
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Setting</th><th scope="col">Learning rates tested</th><th scope="col">Other parameter updates</th><th scope="col" class="numeric">Warm start</th><th scope="col" class="numeric">Training horizon</th></tr></thead>
+<tbody>
+<tr><td>ResNet RMSprop</td><td><span class="formula">2\times10^{-4}</span></td><td>RMSprop on all parameters</td><td class="numeric">15</td><td class="numeric">1,200</td></tr>
+<tr><td>ResNet polarGD</td><td><span class="formula">0.01</span>, <span class="formula">0.005</span>, <span class="formula">0.0025</span></td><td>SGD at <span class="formula">0.01</span></td><td class="numeric">15</td><td class="numeric">1,200</td></tr>
+<tr><td>ResNet baseline</td><td><span class="formula">0.00125</span></td><td>SGD at <span class="formula">0.00125</span></td><td class="numeric">None</td><td class="numeric">9,600</td></tr>
+<tr><td>Transformer RMSprop</td><td><span class="formula">2\times10^{-4}</span>, <span class="formula">10^{-4}</span>, <span class="formula">5\times10^{-5}</span></td><td>RMSprop on all parameters</td><td class="numeric">100</td><td class="numeric">2,000</td></tr>
+<tr><td>Transformer polarGD</td><td><span class="formula">0.003</span>, <span class="formula">0.0015</span>, <span class="formula">0.00075</span></td><td>RMSprop at <span class="formula">3\times10^{-4}</span></td><td class="numeric">15</td><td class="numeric">2,000</td></tr>
+</tbody>
+</table></div>
+
+<p>A warm start means running the actual optimizer first and initializing both flows from the same recorded center, oscillation amplitude, and optimizer state. All runs in this section use constant learning rates, no weight decay, and no first-moment momentum. We integrate the flows using four or eight Euler substeps per optimizer step.</p>
+
+<p><strong>Measurements.</strong> Loss is evaluated at the flow center and on fixed evaluation data. We estimate the actual trajectory's center from nearby iterates and compare its predictions with the full flow using KL divergence.</p>
+
+<p>We measure raw sharpness <span class="formula">\lambda_{\max}(H)</span>, RMSprop preconditioned sharpness <span class="formula">\lambda_{\max}(B^{1/2}HB^{1/2})</span>, and polar generalized sharpness</p>
+
+<div class="display formula">S_{\mathrm{op}}(W)=
+\max_{\|D_b\|_{\mathrm{op}}\le s_b,\ D_{\mathrm{aux}}=0}
+\langle D,H(W)[D]\rangle,</div>
+
+<p>where <span class="formula">s_b</span> is the scale factor used for matrix <span class="formula">b</span> in the polar update (<span class="formula">1</span> for ResNet, <span class="formula">0.2\sqrt{\max(m_b,n_b)}</span> for transformer), and <span class="formula">D_{\mathrm{aux}}=0</span> keeps the remaining parameters fixed. The maximum is estimated by Frank–Wolfe iterations. We use the harmonic mean <span class="formula">d/\sum_i a_i^{-1}</span> of the positive update multipliers <span class="formula">a_1,\ldots,a_d</span> as an effective-learning-rate proxy. For RMSprop this is <span class="formula">d/\operatorname{tr}(B^{-1})</span>. For exact polar, a gradient matrix <span class="formula">G_b</span> has multipliers <span class="formula">\eta s_b/\sigma_i(G_b)</span> in its nonzero singular directions. For one unscaled exact-polar block at a cycle with full-row-rank <span class="formula">m\times n</span> gradient <span class="formula">G=H[\delta]</span>, put <span class="formula">P=(GG^\top)^{1/2}/\eta</span>. Then</p>
+
+<div class="display formula">R_0=\frac{\eta^2}{4}\operatorname{tr}P,
+\quad \operatorname{HM}(P^{-1})=
+\frac{m}{\operatorname{tr}P}=\frac{\eta^2m}{4R_0}.</div>
+
+<p>At fixed <span class="formula">\eta</span> this harmonic mean is determined by <span class="formula">R_{\mathrm{curv}}=R_0</span>. The update itself has Frobenius norm <span class="formula">\eta\sqrt m</span>. This identity need not hold for 5NS or away from equilibrium. We assess acceleration by comparing losses. We also evaluate <span class="formula">R_{\mathrm{curv}}</span> along the ablated flow.</p>
+
+<h3>Results</h3>
+
+<p><strong>ResNet.</strong> The RMSprop central and rod flows closely track the averaged training loss. Removing the curvature force raises training loss and raw sharpness for both optimizers, with smaller differences in test loss. For polarGD in <a class="cite" href="#fig-3">Figure 3(c)</a>, the full flow reaches about one-third lower training loss than its ablation. Its mean center speed <span class="formula">\|\dot W\|_2</span> is about 11% higher.</p>
+
+<p>To test whether the full flow also outperforms training with weaker oscillations, we divide both learning rates by eight and take eight times as many optimizer steps from the same initialization. At equal LR-scaled time <span class="formula">\eta n</span>, the small-LR run reaches a lower midpoint training loss than both the full flow and the original polarGD run. Its midpoint test loss is slightly higher.</p>
+
+<figure id="fig-3">
+<a href="figures/resnet_flow_comparison.png"><img src="figures/resnet_flow_comparison.png" width="2250" height="3348" alt="ResNet RMSprop central, RMSprop rod, and polarGD rod flows"></a>
+<figcaption><strong>Figure 3.</strong> ResNet with (a) RMSprop central flow, (b) RMSprop rod flow and (c) polarGD rod flow with 5NS. Gray and black denote actual iterates and their estimated center. In (c), we plot step <span class="formula">n</span> of the small-LR baseline (green) at <span class="formula">n/8</span>.</figcaption>
+</figure>
+
+<figure id="fig-4">
+<a href="figures/resnet_polar_lr_comparison.png"><img src="figures/resnet_polar_lr_comparison.png" width="2700" height="1475" alt="ResNet polarGD learning-rate comparison"></a>
+<figcaption><strong>Figure 4.</strong> ResNet polarGD at the original, half, and quarter learning rates. We plot the actual center, full flow, and ablated flow as dotted, solid, and dashed lines. The auxiliary SGD learning rate is fixed.</figcaption>
+</figure>
+
+<p>In <a class="cite" href="#fig-4">Figure 4</a>, larger polar learning rates lead to lower generalized sharpness and a larger training loss gap between the full and ablated flows.</p>
+
+<p>In <a class="cite" href="#fig-5">Figure 5</a>, we measure each group’s contribution to loss reduction by averaging its effect alone and after the other update. SGD accounts for almost all of the initial decrease despite acting on fewer than 1% of the parameters. After the warm start, polarGD contributes slightly more than SGD.</p>
+
+<figure id="fig-5" class="compact">
+<a href="figures/resnet_update_contributions.png"><img src="figures/resnet_update_contributions.png" width="1134" height="846" alt="Actual polar and SGD update contributions"></a>
+<figcaption><strong>Figure 5.</strong> Cumulative loss reduction attributed to polar and SGD updates, including the initial warm start. This experiment uses polar LR <span class="formula">0.001</span> and SGD LR <span class="formula">0.01</span>.</figcaption>
+</figure>
+
+<p><strong>Language model.</strong> Removing the curvature force raises validation loss and <span class="formula">R_{\mathrm{curv}}</span> for both optimizers. In the RMSprop ablation, raw sharpness increases while preconditioned sharpness stays near two. The full flow and actual trajectory have relatively close losses, but their predictions differ, with final KL around 0.2–0.3 nats/token. The RMSprop full flow became unstable near the end of the run.</p>
+
+<figure id="fig-6">
+<a href="figures/lm_flow_comparison.png"><img src="figures/lm_flow_comparison.png" width="2250" height="2232" alt="Language-model RMSprop and polarGD flows"></a>
+<figcaption><strong>Figure 6.</strong> Modified rod flows on the 13.8M-parameter language model for (a) RMSprop and (b) polarGD. We plot validation loss, prediction KL, optimizer-specific sharpness, the harmonic-mean multiplier and <span class="formula">R_{\mathrm{curv}}</span>.</figcaption>
+</figure>
+
+<figure id="fig-7" class="medium">
+<a href="figures/lm_lr_steps.png"><img src="figures/lm_lr_steps.png" width="1890" height="1512" alt="Validation loss, sharpness and curvature regularizer versus learning rate at steps 1,000 and 2,000"></a>
+<figcaption><strong>Figure 7.</strong> Validation loss, sharpness and <span class="formula">R_{\mathrm{curv}}</span> versus learning rate at steps 1,000 and 2,000. For the actual optimizer we evaluate loss at the iterate and the other quantities at the estimated center. At RMSprop LR <span class="formula">0.0002</span>, the step-2,000 full-flow measurements and actual sharpness are unavailable.</figcaption>
+</figure>
+
+<p>For exact polar, holding <span class="formula">W</span> and <span class="formula">Q=2\delta/\eta</span> fixed gives <span class="formula">R_{\mathrm{curv}}=\eta^2\langle Q,H(W)[Q]\rangle/8</span>. A fourfold increase in LR would then increase <span class="formula">R_{\mathrm{curv}}</span> sixteenfold. At step 1,000 in <a class="cite" href="#fig-7">Figure 7</a>, we observe increases by factors of <span class="formula">1.4</span> in the full polar flow and <span class="formula">5.8</span> in the ablation. Both the curvature and the oscillation direction can change with the LR.</p>
+
+<h2 id="choosing-learning-rate-adaptively-for-muon-blocks">Choosing learning rate adaptively for Muon blocks</h2>
+
+<p>Wang et al. <a class="cite" href="#ref-9">[9]</a> observed that curvature varies across transformer parameter groups and improved AdamW training by assigning each group a separate learning rate. We test whether the same approach accelerates Muon.</p>
+
+<h3>Experimental setup</h3>
+
+<p>We train a 124M-parameter GPT on OpenWebText for 5,000 updates. All runs share the initialization, batch sequence, and batch size of about 500K tokens. We use linear warmup followed by cosine decay.</p>
+
+<p><strong>Muon.</strong> We tune three peak learning rates, one each for the query and key (QK), value and output (VO), and feedforward (FFN) matrices. These rates are shared across layers. We keep the AdamW schedule fixed for the remaining parameters. For each group we multiply a base LR of <span class="formula">0.01</span> by a factor in <span class="formula">\{1/4,1/2,1,2,4\}</span>. We rank all 125 triples by validation loss after 1,000 steps, using the same warm start and LR schedule as in the full runs. We evaluate 13 unequal triples at step 5,000.</p>
+
+<p><strong>AdamW.</strong> We use the blockwise LR ratios and warmup schedule released by Wang et al. <a class="cite" href="#ref-9">[9]</a>.</p>
+
+<p><strong>Search budget.</strong> We evaluate five common LRs for Muon and eight for AdamW at step 5,000. In both sweeps, validation loss increases on either side of the best common LR.</p>
+
+<h3>Results</h3>
+
+<figure id="fig-8" class="compact">
+<a href="figures/muon_adam_blockwise_lr.png"><img src="figures/muon_adam_blockwise_lr.png" width="1800" height="1100" alt="Muon and AdamW with common and blockwise learning rates"></a>
+<figcaption><strong>Figure 8.</strong> Validation loss on OpenWebText for the best common LR (solid) and blockwise LRs (dashed). The vertical axis is logarithmic.</figcaption>
+</figure>
+
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Optimizer</th><th scope="col" class="numeric">Best common LR</th><th scope="col" class="numeric">Common LR loss</th><th scope="col" class="numeric">Blockwise loss</th><th scope="col" class="numeric">Loss reduction</th><th scope="col" class="numeric">Estimated speedup</th></tr></thead>
+<tbody>
+<tr><td>Muon</td><td class="numeric">0.015</td><td class="numeric">3.119</td><td class="numeric"><strong>3.099</strong></td><td class="numeric">0.020</td><td class="numeric"><span class="formula">1.10\times</span></td></tr>
+<tr><td>AdamW</td><td class="numeric">0.004</td><td class="numeric">3.153</td><td class="numeric"><strong>3.151</strong></td><td class="numeric">0.002</td><td class="numeric"><span class="formula">1.03\times</span></td></tr>
+</tbody>
+</table></div>
+
+<p class="note">Final validation cross-entropy in nats per token. Speedup is <span class="formula">5000/X</span>, where <span class="formula">X</span> is the first step at which the blockwise run reaches the final loss of the best common LR in <a class="cite" href="#fig-8">Figure 8</a>.</p>
+
+<p>For GPT-2 Small on OpenWebText, Wang et al. <a class="cite" href="#ref-9">[9, Figure 4]</a> report a loss reduction of <span class="formula">0.049</span> nats per token at 50,000 updates and a nearly twofold speedup across schedules of different lengths. In our 5,000-step runs, their AdamW ratios yielded only a <span class="formula">1.03\times</span> speedup. The optimal ratios may depend on the model and training data.</p>
+
+<p>Blockwise learning rates were more effective for Muon in our setting, with a <span class="formula">1.10\times</span> speedup. The best configuration used a peak LR of <span class="formula">0.02</span> for QK and FFN and <span class="formula">0.01</span> for VO. The larger gain may partly reflect the additional tuning of the Muon ratios.</p>
+
+<h2 id="conclusion">Conclusion</h2>
+
+<p>On quadratics, we establish two-cycle convergence for smoothed polarGD under the stated assumptions and identify stable cycles with different regularizer values. Minimizing the maximal regularizer enforces Gram balance for square invertible networks and balance on the subspaces that transmit the target in rectangular networks. In the ResNet and language-model experiments, removing the curvature force from the modified rod flow raises curvature and loss at fixed LR. The small-LR ResNet baseline achieves lower training loss at equal LR-scaled time. On OpenWebText, blockwise learning rates accelerated Muon more than AdamW. The AdamW speedup was substantially smaller than Wang et al. <a class="cite" href="#ref-9">[9]</a> reported for longer runs.</p>
+
+<h2 id="references">References</h2>
+
+<ol>
+<li id="ref-1">Jeremy M. Cohen, Alex Damian, Ameet Talwalkar, J. Zico Kolter, and Jason D. Lee. <a href="https://arxiv.org/abs/2410.24206"><em>Understanding Optimization in Deep Learning with Central Flows</em></a>. ICLR, 2025.</li>
+<li id="ref-2">Eric Regis and Sinho Chewi. <a href="https://arxiv.org/abs/2611.08358"><em>Unifying Central Flow, Rod Flow, and the Edge Coupling</em></a>. 2026.</li>
+<li id="ref-3">Rustem Islamov, Michael Crawshaw, Jeremy Cohen, and Robert Gower. <a href="https://arxiv.org/abs/2603.05002"><em>Non-Euclidean Gradient Descent Operates at the Edge of Stability</em></a>. ICML, 2026.</li>
+<li id="ref-4">P.-A. Absil, R. Mahony, and B. Andrews. <a href="https://doi.org/10.1137/040605266"><em>Convergence of the Iterates of Descent Methods for Analytic Cost Functions</em></a>. SIAM Journal on Optimization, 16(2):531–547, 2005.</li>
+<li id="ref-5">Sanjeev Arora, Nadav Cohen, Noah Golowich, and Wei Hu. <a href="https://arxiv.org/abs/1810.02281"><em>A Convergence Analysis of Gradient Descent for Deep Linear Neural Networks</em></a>. ICLR, 2019.</li>
+<li id="ref-6">Jeremy M. Cohen, Simran Kaur, Yuanzhi Li, J. Zico Kolter, and Ameet Talwalkar. <a href="https://arxiv.org/abs/2103.00065"><em>Gradient Descent on Neural Networks Typically Occurs at the Edge of Stability</em></a>. ICLR, 2021.</li>
+<li id="ref-7">Alex Damian, Eshaan Nichani, and Jason D. Lee. <a href="https://arxiv.org/abs/2209.15594"><em>Self-Stabilization: The Implicit Bias of Gradient Descent at the Edge of Stability</em></a>. ICLR, 2023.</li>
+<li id="ref-8">Keller Jordan. <a href="https://kellerjordan.github.io/posts/muon/"><em>Muon: An optimizer for hidden layers in neural networks</em></a>. 2024.</li>
+<li id="ref-9">Jinbo Wang, Mingze Wang, Zhanpeng Zhou, Junchi Yan, Weinan E, and Lei Wu. <a href="https://arxiv.org/abs/2502.19002"><em>The Sharpness Disparity Principle in Transformers for Accelerating Language Model Pre-Training</em></a>. ICML, 2025.</li>
+</ol>
+
+<h2 id="appendix">Appendix</h2>
+
+<h3>Proof of Theorem 1</h3>
+
+<p>If <span class="formula">\mathcal H=0</span>, evenness gives <span class="formula">p(0)=0</span>, so the trajectory is constant. Otherwise, set</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;Z_t=(-1)^t\mathcal H^{1/2}[W_t],
+\\
+&amp;G_t=\mathcal H^{1/2}[Z_t],
+\\
+&amp;\Delta_t=Z_{t+1}-Z_t.
+\end{aligned}">Z_t=(-1)^t\mathcal H^{1/2}[W_t],
+\quad G_t=\mathcal H^{1/2}[Z_t],
+\quad\Delta_t=Z_{t+1}-Z_t.</div>
+
+<p>Since <span class="formula">p</span> is odd,</p>
+
+<div class="display formula">Z_{t+1}=-Z_t+\eta\mathcal H^{1/2}[p(G_t)]
+=Z_t-2\nabla F(Z_t).</div>
+
+<p>All <span class="formula">Z_t</span> lie in <span class="formula">\mathcal V=\operatorname{range}\mathcal H</span>, and the displayed gradient is tangent to <span class="formula">\mathcal V</span>. Expanding the quadratic part of <span class="formula">F</span> and using <span class="formula">2Z_t+\Delta_t=\eta\mathcal H^{1/2}[p(G_t)]</span> gives</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;F(Z_t)-F(Z_{t+1})\\
+&amp;=\frac\eta2\Bigl[
+\phi(G_{t+1})-\phi(G_t)
+\\
+&amp;\quad{}-\langle p(G_t),G_{t+1}-G_t\rangle\Bigr]\ge0.
+\end{aligned}">\begin{aligned}
+&amp;F(Z_t)-F(Z_{t+1})\\
+&amp;=\frac\eta2\left[
+\phi(G_{t+1})-\phi(G_t)
+-\langle p(G_t),G_{t+1}-G_t\rangle\right]\ge0.
+\end{aligned}</div>
+
+<p>Thus <span class="formula">(Z_t)</span> remains in its compact initial sublevel set. On a compact ball containing <span class="formula">(G_t)</span> and the segments between consecutive points, the Hessian of <span class="formula">\phi|_{\mathcal V}</span> has a uniform positive lower bound. Since <span class="formula">\mathcal H^{1/2}</span> is invertible on <span class="formula">\mathcal V</span>, there is <span class="formula">c&gt;0</span> such that</p>
+
+<div class="display formula">\begin{aligned}
+&amp;F(Z_t)-F(Z_{t+1})\ge c\|\Delta_t\|_{\mathrm F}^2,\\
+&amp;\|\nabla_{\mathcal V}F(Z_t)\|_{\mathrm F}
+=\frac12\|\Delta_t\|_{\mathrm F}.
+\end{aligned}</div>
+
+<p>These are the strong descent conditions in Absil–Mahony–Andrews <a class="cite" href="#ref-4">[4, Definition 3.1]</a>. Analyticity and their finite-length argument <a class="cite" href="#ref-4">[4, Theorems 3.2 and 3.4]</a> give</p>
+
+<div class="display formula">Z_t\longrightarrow Z_\infty,
+\quad\sum_{t=0}^\infty\|\Delta_t\|_{\mathrm F}&lt;\infty.</div>
+
+<p>Because <span class="formula">p\in C^1</span>, it has a finite Lipschitz constant <span class="formula">K</span> on the compact ball under consideration. Adding two consecutive original updates yields</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;W_{t+2}-W_t=\eta(-1)^t[p(G_{t+1})-p(G_t)],\\
+&amp;\sum_t\|W_{t+2}-W_t\|_{\mathrm F}\\
+&amp;\quad\le\eta K\|\mathcal H^{1/2}\|_{\mathrm{op}}
+\sum_t\|\Delta_t\|_{\mathrm F}&lt;\infty.
+\end{aligned}">\begin{aligned}
+W_{t+2}-W_t&amp;=\eta(-1)^t[p(G_{t+1})-p(G_t)],\\
+\sum_t\|W_{t+2}-W_t\|_{\mathrm F}
+&amp;\le\eta K\|\mathcal H^{1/2}\|_{\mathrm{op}}
+\sum_t\|\Delta_t\|_{\mathrm F}&lt;\infty.
+\end{aligned}</div>
+
+<p>The even and odd subsequences therefore converge, say to <span class="formula">W_+</span> and <span class="formula">W_-</span>. Taking limits in the definition of <span class="formula">Z_t</span> and in the original update gives</p>
+
+<div class="display formula" data-narrow="\begin{aligned}
+&amp;\mathcal H^{1/2}[W_++W_-]=0,
+\\
+&amp;W_+-W_-=\eta p(\mathcal H[W_+]).
+\end{aligned}">\mathcal H^{1/2}[W_++W_-]=0,
+\quad W_+-W_-=\eta p(\mathcal H[W_+]).</div>
+
+<p>Set <span class="formula">\bar W=(W_++W_-)/2</span> and <span class="formula">\delta=(W_+-W_-)/2</span>. Then <span class="formula">\bar W\in\ker\mathcal H</span> and <span class="formula">2\delta=\eta p(\mathcal H[\delta])</span>. If <span class="formula">\mathcal H\succ0</span>, <span class="formula">\bar W=0</span>, and</p>
+
+<div class="display formula">W_{t+1}+W_t=(-1)^{t+1}\mathcal H^{-1/2}[\Delta_t]</div>
+
+<p>proves the additional summability assertion. Finally, substituting <span class="formula">W_t=\bar W+(-1)^t\delta</span> into the update verifies the converse. <span class="formula">\square</span></p>
+
+<h3>Proof of Theorem 2</h3>
+
+<p>Write <span class="formula">M=U D^kV^\top</span>, where <span class="formula">D=\operatorname{diag}(a_1,\ldots,a_d)</span> and <span class="formula">a_i=\sigma_i(M)^{1/k}&gt;0</span>. Orthogonal changes of input, output, and hidden-layer bases preserve <span class="formula">R_{\max}</span> and Gram balance. We may therefore take <span class="formula">M=D^k</span>. For each internal prefix <span class="formula">P_j=W_j\cdots W_1</span>, take a QR decomposition with positive diagonal and use its orthogonal factor as the basis at hidden layer <span class="formula">j</span>. The transformed prefixes are upper triangular matrices <span class="formula">T_j</span> with positive diagonal entries <span class="formula">r_{j,i}</span>, with <span class="formula">T_0=I</span> and <span class="formula">T_k=D^k</span>. Consequently <span class="formula">W_j=T_jT_{j-1}^{-1}</span>, and the output perturbation in the regularizer is</p>
+
+<div class="display formula">\sum_{j=1}^k D^kT_j^{-1}\Delta_jT_{j-1}.</div>
+
+<p>Test its Frobenius norm against <span class="formula">D^{k-1}/\|D^{k-1}\|_{\mathrm F}</span>. The duality <span class="formula">\max_{\|E\|_{\mathrm{op}}\le1}\langle A,E\rangle=\|A\|_*</span> gives</p>
+
+<div class="display formula">\begin{aligned}
+&amp;\max_{\|\Delta_j\|_{\mathrm{op}}\le1}
+\left\|\sum_jD^kT_j^{-1}\Delta_jT_{j-1}\right\|_{\mathrm F}\\
+&amp;\ge\frac{\sum_j\|T_j^{-\top}D^{2k-1}T_{j-1}^\top\|_*}
+{\|D^{k-1}\|_{\mathrm F}}.
+\end{aligned}</div>
+
+<p>Every matrix inside the nuclear norm is lower triangular, with positive diagonal <span class="formula">a_i^{2k-1}r_{j-1,i}/r_{j,i}</span>. Its nuclear norm is at least its trace. Since <span class="formula">\prod_{j=1}^k(r_{j-1,i}/r_{j,i})=a_i^{-k}</span>, arithmetic–geometric mean gives</p>
+
+<div class="display formula">\begin{aligned}
+&amp;\sum_j\|T_j^{-\top}D^{2k-1}T_{j-1}^\top\|_*\\
+&amp;\ge\sum_i a_i^{2k-1}\sum_j\frac{r_{j-1,i}}{r_{j,i}}\\
+&amp;\ge k\sum_i a_i^{2k-2}
+=k\|D^{k-1}\|_{\mathrm F}^2.
+\end{aligned}</div>
+
+<p>Squaring the resulting bound and multiplying by <span class="formula">\eta^2/8</span> proves the claimed lower bound on <span class="formula">R_{\max}</span>.</p>
+
+<p>To attain it, take <span class="formula">W_j=D</span>. For nonnegative integers <span class="formula">p,q</span> with <span class="formula">p+q=k-1</span>, weighted arithmetic–geometric mean and the row and column norm bounds of <span class="formula">\|\Delta\|_{\mathrm{op}}\le1</span> imply</p>
+
+<div class="display formula">\begin{aligned}
+&amp;\|D^p\Delta D^q\|_{\mathrm F}^2=\sum_{u,v}a_u^{2p}a_v^{2q}\Delta_{uv}^2\\
+&amp;\le\sum_{u,v}\frac{p\,a_u^{2k-2}+q\,a_v^{2k-2}}{k-1}\Delta_{uv}^2\\
+&amp;\le\sum_i a_i^{2k-2}.
+\end{aligned}</div>
+
+<p>The triangle inequality bounds the norm of the sum of <span class="formula">k</span> perturbation terms by <span class="formula">k\|D^{k-1}\|_{\mathrm F}</span>. Choosing every <span class="formula">\Delta_j=I</span> attains this value.</p>
+
+<p>For necessity, suppose a factorization attains the lower bound. Every nuclear-norm/trace inequality and every arithmetic–geometric mean inequality above must then be an equality. An invertible matrix has nuclear norm equal to its trace only if it is symmetric positive definite. In an SVD, equality requires its left and right singular bases to coincide. Each lower triangular matrix <span class="formula">T_j^{-\top}D^{2k-1}T_{j-1}^\top</span> must therefore be diagonal. Starting from <span class="formula">T_0=I</span>, induction makes every <span class="formula">T_j</span> diagonal. Equality in arithmetic–geometric mean gives <span class="formula">r_{j-1,i}/r_{j,i}=a_i^{-1}</span>, hence <span class="formula">T_j=D^j</span> and <span class="formula">W_j=D</span> in these bases. The original weights are Gram balanced.</p>
+
+<p>Conversely, if the weights are Gram balanced, an SVD of <span class="formula">W_1</span> and the identities <span class="formula">W_jW_j^\top=W_{j+1}^\top W_{j+1}</span> give <span class="formula">W_j=Q_jDQ_{j-1}^\top</span> with orthogonal <span class="formula">Q_j</span> and a common positive diagonal <span class="formula">D</span>. Their product has singular values equal to the diagonal entries of <span class="formula">D^k</span>. Orthogonal invariance reduces to the attaining factorization already analyzed. This proves both directions. <span class="formula">\square</span></p>
+
+<p><strong>Rectangular factors.</strong> Write <span class="formula">M=U D^k V^\top</span> in compact SVD form, with <span class="formula">D</span> positive diagonal of size <span class="formula">r</span>. Let <span class="formula">Q_0=V</span>, <span class="formula">Q_k=U</span>, and choose orthonormal bases <span class="formula">Q_j</span> for the columns of <span class="formula">W_j\cdots W_1 V</span>. Each <span class="formula">W_j\cdots W_1V</span> has rank <span class="formula">r</span> since <span class="formula">MV</span> has rank <span class="formula">r</span>. Thus <span class="formula">W_j Q_{j-1}=Q_j A_j</span> for invertible <span class="formula">r\times r</span> matrices with <span class="formula">A_k\cdots A_1=D^k</span>.</p>
+
+<p>Restrict the perturbations to <span class="formula">\Delta_j=Q_j E_j Q_{j-1}^\top</span> with <span class="formula">\|E_j\|_{\mathrm{op}}\le1</span>. Multiplying the output perturbation on the left by <span class="formula">U^\top</span> and on the right by <span class="formula">V</span> gives exactly the perturbation of <span class="formula">A_k\cdots A_1</span> in directions <span class="formula">E_j</span>. This compression cannot increase its Frobenius norm. Hence <span class="formula">R_{\max}(W)\ge R_{\max}(A)</span>, and Theorem 2 gives the lower bound. The factors <span class="formula">W_j=Q_j D Q_{j-1}^\top</span> attain it. In bases extending the <span class="formula">Q_j</span>, pad all factors and perturbations with zeros to the largest width and apply the preceding upper bound to <span class="formula">D</span> padded with zeros. Equality forces <span class="formula">A_j A_j^\top=A_{j+1}^\top A_{j+1}</span> by Theorem 2.</p>
+
+<p>For <span class="formula">k\ge3</span> with the first two hidden widths greater than <span class="formula">r</span>, add <span class="formula">uv^\top</span> to this <span class="formula">W_2</span>, where <span class="formula">u,v</span> are nonzero and orthogonal to the columns of <span class="formula">Q_2,Q_1</span>, respectively. Both <span class="formula">W_3u</span> and <span class="formula">v^\top W_1</span> vanish, so the product and every first-order output perturbation are unchanged. Yet <span class="formula">W_2^\top W_2</span> increases by <span class="formula">\|u\|_2^2vv^\top</span>, breaking full Gram balance.</p>
 </article>
 </main>
 </body>
