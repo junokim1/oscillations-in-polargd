@@ -14,7 +14,10 @@ article > * { max-width: 46rem; margin-inline: auto; }
 h1, h2, h3 { text-wrap: balance; line-height: 1.2; color: #111; }
 h1 { font-size: clamp(1.9rem, 5vw, 2.5rem); letter-spacing: -.022em; margin-block: 0 .9em; }
 h2 { font-size: 1.65rem; letter-spacing: -.015em; margin-block: 1.9em .55em; }
-h1 + h2 { margin-top: 0; }
+h1:has(+ .byline) { margin-bottom: .32em; }
+.byline { font-size: 1.18rem; line-height: 1.5; margin-bottom: 1.75rem; text-wrap: balance; }
+.byline span { white-space: nowrap; }
+.byline + h2 { margin-top: 0; }
 h3 { font-size: 1.3rem; margin-block: 1.45em .5em; }
 h2 + h3 { margin-top: .9em; }
 p { margin-block: 0 1em; }
