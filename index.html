@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Can oscillations speed up polar gradient descent?</title>
+  <meta name="author" content="Group 4, Scalable AI">
+  <meta name="description" content="What changes when we remove the effect of oscillations on the average update? Experiments with polarGD on a ResNet and a transformer.">
+  <style>
+    body { margin: 0; background: white; color: #202124; font: 1.175rem/1.58 Georgia, "Times New Roman", serif; }
+    main { max-width: 43rem; padding: 0 1.25rem; margin: clamp(2rem, 6vw, 4.5rem) auto 4rem; }
+    h1, h2 { line-height: 1.18; text-wrap: balance; color: #161718; }
+    h1 { font-size: clamp(2rem, 5vw, 2.6rem); letter-spacing: -.025em; margin: 0 0 .65em; }
+    h2 { font-size: 1.6rem; margin: 1.65em 0 .55em; letter-spacing: -.015em; }
+    p { margin: 0 0 .95em; }
+    a { color: #125890; text-decoration-thickness: 1px; text-underline-offset: .14em; }
+    a:hover { color: #0f3655; }
+    figure { margin: 1.55em 0; }
+    img { display: block; width: 100%; height: auto; }
+    .opening { max-width: 33rem; margin-inline: auto; }
+    .equation { font: 1.32rem/1.45 "Cambria Math", "Times New Roman", serif; text-align: center; margin: .95em auto; }
+    sub, sup { font-size: .72em; line-height: 0; }
+    .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1.15rem; }
+    .legend { display: flex; gap: .6em 1.2em; flex-wrap: wrap; justify-content: center; margin-bottom: 1rem; font: .94rem/1.35 system-ui, sans-serif; }
+    .legend span::before { content: ""; display: inline-block; width: 1.45rem; margin-right: .4rem; vertical-align: middle; border-top: 2px solid; }
+    .legend .center::before { border-top-style: dashed; }
+    .legend .full::before { border-color: #125fa6; }
+    .legend .ablated::before { border-color: #aa4015; }
+    @media (max-width: 43rem) {
+      body { font-size: 1.1rem; }
+      .pair { grid-template-columns: 1fr; gap: 1.8rem; max-width: 27rem; margin: auto; }
+      .legend { justify-content: flex-start; font-size: .9rem; }
+    }
+  </style>
+</head>
+<body>
+<main>
+<article>
+  <h1>Can oscillations speed up polar gradient descent?</h1>
+
+  <p>At the end of a ResNet training run, the last two sets of weights had losses of 0.017 and 0.013 on the same 1,000 images. We averaged the weights and evaluated the network again. The loss was 0.005.</p>
+
+  <figure class="opening">
+    <img src="midpoints.svg" width="555" height="244" alt="Over the last 25 updates, ResNet training loss alternates between high and low values. The loss at the midpoint of consecutive weights stays close to 0.005.">
+  </figure>
+
+  <p>Averaging two consecutive iterates gave us a much better fit. But what did the back-and-forth motion do <em>during</em> training? Would the center of the oscillation have reached such a low loss without it?</p>
+
+  <p>We studied this question for polar gradient descent (polarGD), a version of <a href="https://kellerjordan.github.io/posts/muon/">Muon</a> without momentum. In simulations of both a ResNet and a language model, the center learned faster when we included the effect of oscillations on its update.</p>
+
+  <h2>How oscillations move the center</h2>
+
+  <p>For a matrix gradient with compact SVD <i>G</i> = <i>U</i>Σ<i>V</i><sup>⊤</sup>, exact polarGD takes a step of −η<i>UV</i><sup>⊤</sup>. Every nonzero singular value of the update equals the learning rate η. Even when the gradient gets very small, the step can carry the weights across a minimum, then back again on the next update.</p>
+
+  <p>Write the two ends of an oscillation as <i>W</i> + δ and <i>W</i> − δ. Imagine keeping the displacement δ fixed and sliding the center <i>W</i> along a valley. Where the valley narrows in the direction of δ, both ends sit higher above the floor. To second order, the average loss at the ends exceeds the loss at the center by</p>
+
+  <p class="equation"><i>R</i><sub>curv</sub>(<i>W</i>, δ) = ½ ⟨δ, <i>H</i>(<i>W</i>)[δ]⟩,</p>
+
+  <p>where <i>H</i> is the loss Hessian. The terms linear in δ cancel when we average the two losses. Differentiating with respect to <i>W</i> while holding δ fixed gives a correction to the average gradient. Following its negative would move the center toward a wider part of the valley.</p>
+
+  <p>For polarGD, the order of operations matters. We apply the polar map to each gradient <em>before</em> averaging the updates. Simply adding <i>R</i><sub>curv</sub> to the training loss would give a different update.</p>
+
+  <p>To isolate the effect of this correction, we adapted <a href="https://arxiv.org/abs/2611.08358">rod flow</a>, a continuous-time model of how the center <i>W</i> and displacement δ evolve together. In the center equation, we keep the nonlinear polar updates at ∇<i>L</i>(<i>W</i>) ± <i>H</i>(<i>W</i>)[δ] and linearize only in the correction ∂<sub><i>W</i></sub><i>R</i><sub>curv</sub>. We call the resulting contribution to the center’s motion the <em>curvature force</em>.</p>
+
+  <h2>What happens if we remove that force?</h2>
+
+  <p>We ran polarGD for 15 steps, then started two simulations from the same center and displacement. One used the full equation. In the other, we deleted the curvature force from the center update for the polarGD weights. Both simulations kept the same equation for δ, so oscillations could still grow, shrink, or change direction. We compared both with the center estimated from actual training.</p>
+
+  <p>We used five Newton–Schulz iterations to approximate the polar map. On ResNet20, we trained on a fixed batch of 1,000 CIFAR-10 images with polarGD on the convolutions and SGD on the remaining parameters, both at a constant learning rate of 0.01. On a 13.8M-parameter transformer, we drew 131K fresh tokens from FineWeb-Edu at every step. We used polarGD at 0.003 for the attention and feedforward matrices and RMSprop elsewhere.</p>
+
+  <figure>
+    <figcaption class="legend">
+      <span class="center">Estimated center</span>
+      <span class="full">Full flow</span>
+      <span class="ablated">Without curvature force</span>
+    </figcaption>
+    <div class="pair">
+      <img src="resnet.svg" width="512" height="351" alt="On a logarithmic loss scale, the full flow closely tracks the ResNet midpoint. Removing the curvature force raises training loss, particularly after step 800.">
+      <img src="language.svg" width="512" height="351" alt="Transformer validation loss ends at about 3.84 for the estimated center, 3.92 for the full flow and 4.62 without the curvature force.">
+    </div>
+  </figure>
+
+  <p>On ResNet, the full flow finished with about one-third less training loss than the flow without the force. The difference in test loss was small. On the transformer, removing the force raised validation loss from 3.92 to 4.62 nats per token. This gap measures the effect of the force within the simulation. Even the full flow, which followed the actual loss closely, differed from the estimated center in its next-token predictions.</p>
+
+  <p>The curvature force also affected the geometry encountered later. By the end of the ResNet run, the largest Hessian eigenvalue was more than twice as high in the simulation without the force. We saw a similar increase in curvature after removing the corresponding term for RMSprop, as in <a href="https://arxiv.org/abs/2410.24206">Cohen et al.’s central flow experiments</a>.</p>
+
+  <p>Would we get the same benefit simply by taking smaller steps? We divided both the polarGD and auxiliary SGD learning rates by eight and trained ResNet for 9,600 steps instead of 1,200. This kept the product of learning rate and step count fixed. The small-step run reached an even lower midpoint training loss, with slightly higher test loss. So the force helped at a given learning rate, while eight times as many smaller updates improved the training fit further.</p>
+
+  <h2>Which directions matter?</h2>
+
+  <p>The formula for <i>R</i><sub>curv</sub> depends on the direction of δ. Even for a fixed quadratic loss, we found that polarGD can settle into different oscillations from different initializations. For a smoothed polar update on positive semidefinite quadratics, we proved that the even and odd iterates each converge. In one example with a 4 × 4 weight matrix, exact polarGD reached five distinct values of <i>R</i><sub>curv</sub> for the same Hessian.</p>
+
+  <p>How large can that cost get? In a symmetric two-cycle, a step takes us from one end to the other. Since the exact polar step has spectral norm η, the displacement from the center has spectral norm η/2. Maximizing <i>R</i><sub>curv</sub> over displacements of spectral norm at most η/2 in each layer gives a worst-case cost. A particular run can settle well below it.</p>
+
+  <p>Consider a deep linear network fitted to a target matrix under squared loss. Doubling one layer and halving the next leaves the predictor unchanged, but changes its sensitivity to perturbations. Which factorization minimizes the worst-case cost? For square, invertible factors, we proved that the minimum occurs exactly when every adjacent pair satisfies</p>
+
+  <p class="equation"><i>W</i><sub><i>j</i></sub><i>W</i><sub><i>j</i></sub><sup>⊤</sup> = <i>W</i><sub><i>j</i>+1</sub><sup>⊤</sup><i>W</i><sub><i>j</i>+1</sub>.</p>
+
+  <p>This is called Gram balance. For rectangular layers, the guarantee applies to the subspaces that carry the target signal. We measured the full Gram matrices in linear networks trained on whitened CIFAR-10. Their discrepancy fell at all four learning rates with two layers, and only at the two higher rates with eight layers. None of the runs reached exact balance.</p>
+
+  <h2>Different learning rates for different Muon blocks</h2>
+
+  <p>In a separate experiment, we put momentum back and trained a 124M-parameter GPT on OpenWebText for 5,000 steps. Motivated by <a href="https://arxiv.org/abs/2502.19002">Wang et al.’s work on curvature differences across transformer blocks</a>, we tuned peak learning rates for three groups of matrices. The best Muon setting used 0.02 for query, key and feedforward matrices, and 0.01 for value and output matrices.</p>
+
+  <p>For each optimizer, we first tried several learning rates shared across blocks. We used the best run’s final validation loss as the target. Interpolating between evaluations, we estimated that blockwise Muon reached its target in about 4,560 steps and blockwise AdamW in 4,860. That gives speedups of <strong>1.10× for Muon</strong> and <strong>1.03× for AdamW</strong>.</p>
+
+  <p>We tuned Muon’s ratios on this model and used Wang et al.’s published ratios for AdamW. The AdamW gain was much smaller than the nearly twofold speedup they reported with longer schedules. The best ratios may depend on the model and training data.</p>
+
+  <p>For the ResNet in the first plot, averaging two checkpoints was enough to recover a lower loss. The more interesting result is what happened before we averaged them. At the same learning rate, the simulated center reached a flatter region and fit the training data faster when we kept the curvature force.</p>
+</article>
+</main>
+</body>
+</html>
